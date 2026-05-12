@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+:root {
+  --overlay-bg: rgba(15, 15, 25, 0.85);
+  --overlay-border: rgba(100, 140, 255, 0.25);
+  --accent: #648cff;
+  --accent-hover: #7da0ff;
+  --text-primary: #e8eaed;
+  --text-secondary: #9aa0a6;
+  --input-bg: rgba(255, 255, 255, 0.06);
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family:
+    "Segoe UI",
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 140, 255, 0.3);
+  border-radius: 2px;
+}
