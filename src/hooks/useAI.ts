@@ -1,15 +1,23 @@
 import { useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Message, ScreenContext } from "../App";
+import type { Message, ScreenContext, AiProvider } from "../App";
 
 interface UseAIOptions {
   apiKey: string;
+  provider: AiProvider;
+  sendScreenImage: boolean;
   onAddMessage: (msg: Message) => void;
   onUpdateLastAssistant: (content: string) => void;
 }
 
-export function useAI({ apiKey, onAddMessage, onUpdateLastAssistant }: UseAIOptions) {
+export function useAI({
+  apiKey,
+  provider,
+  sendScreenImage,
+  onAddMessage,
+  onUpdateLastAssistant,
+}: UseAIOptions) {
   const [isStreaming, setIsStreaming] = useState(false);
 
   const sendMessage = useCallback(
@@ -19,11 +27,18 @@ export function useAI({ apiKey, onAddMessage, onUpdateLastAssistant }: UseAIOpti
       setIsStreaming(true);
 
       const contextText = context
-        ? `Window: ${context.window_title}\nApp: ${context.process_name}\n\n${context.visible_text}`
+        ? `Monitor: ${context.monitor_name}\nWindow: ${context.window_title}\nApp: ${context.process_name}\n\n${context.visible_text}`
         : "No screen context available.";
+
+      const includeShot =
+        sendScreenImage &&
+        context &&
+        context.screenshot_base64.length > 0 &&
+        context.screenshot_mime.length > 0;
 
       const requestId = crypto.randomUUID();
       let accumulated = "";
+      let gotResponse = false;
 
       const assistantMsg: Message = {
         id: crypto.randomUUID(),
@@ -37,6 +52,7 @@ export function useAI({ apiKey, onAddMessage, onUpdateLastAssistant }: UseAIOpti
         `ai-stream-${requestId}`,
         (event) => {
           if (event.payload.token) {
+            gotResponse = true;
             accumulated += event.payload.token;
             onUpdateLastAssistant(accumulated);
           }
@@ -51,17 +67,24 @@ export function useAI({ apiKey, onAddMessage, onUpdateLastAssistant }: UseAIOpti
           apiKey,
           context: contextText,
           prompt,
+          provider,
           requestId,
+          screenshotMime: includeShot ? context!.screenshot_mime : null,
+          screenshotBase64: includeShot ? context!.screenshot_base64 : null,
         });
       } catch (err) {
-        const errorText = `Error: ${err}`;
-        onUpdateLastAssistant(errorText);
+        const errorText = String(err);
+        if (!gotResponse) {
+          onUpdateLastAssistant(`⚠ ${errorText}`);
+        } else {
+          onUpdateLastAssistant(accumulated + `\n\n⚠ Stream ended with error: ${errorText}`);
+        }
       } finally {
         setIsStreaming(false);
         unlisten();
       }
     },
-    [apiKey, isStreaming, onAddMessage, onUpdateLastAssistant]
+    [apiKey, provider, sendScreenImage, isStreaming, onAddMessage, onUpdateLastAssistant]
   );
 
   return { sendMessage, isStreaming };

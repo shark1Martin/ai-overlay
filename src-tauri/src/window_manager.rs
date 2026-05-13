@@ -4,6 +4,26 @@ pub fn configure_overlay_window(window: &WebviewWindow) {
     let _ = window.set_always_on_top(true);
     let _ = window.set_decorations(false);
     let _ = window.set_skip_taskbar(true);
+
+    // Exclude overlay from screen capture (GDI BitBlt, DXGI, etc.) without hiding the window.
+    // Requires Windows 10 2004+ (build 19041). See SetWindowDisplayAffinity.
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+
+        if let Ok(wh) = window.window_handle() {
+            if let RawWindowHandle::Win32(handle) = wh.as_raw() {
+                let hwnd = HWND(handle.hwnd.get() as *mut _);
+                unsafe {
+                    let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]

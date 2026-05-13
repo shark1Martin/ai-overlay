@@ -16,6 +16,9 @@ export interface ScreenContext {
   process_name: string;
   visible_text: string;
   timestamp: number;
+  monitor_name: string;
+  screenshot_mime: string;
+  screenshot_base64: string;
 }
 
 export type AiProvider = "openai" | "gemini";
@@ -63,9 +66,14 @@ export default function App() {
     });
   }, []);
 
+  const [sendScreenImage, setSendScreenImage] = useState(
+    () => localStorage.getItem("send_screen_image") !== "0"
+  );
+
   const { sendMessage } = useAI({
     apiKey,
     provider,
+    sendScreenImage,
     onAddMessage: appendMessage,
     onUpdateLastAssistant: updateLastAssistantMessage,
   });
@@ -84,6 +92,11 @@ export default function App() {
     },
     [appendMessage, captureContext, sendMessage]
   );
+
+  const persistSendScreenImage = useCallback((value: boolean) => {
+    setSendScreenImage(value);
+    localStorage.setItem("send_screen_image", value ? "1" : "0");
+  }, []);
 
   const clearMessages = useCallback(() => {
     setMessages([]);
@@ -112,6 +125,8 @@ export default function App() {
       apiKey={apiKey}
       provider={provider}
       showSettings={showSettings}
+      sendScreenImage={sendScreenImage}
+      onSendScreenImageChange={persistSendScreenImage}
       onToggleSettings={() => setShowSettings((v) => !v)}
       onSaveApiKey={saveApiKey}
       onChangeProvider={changeProvider}

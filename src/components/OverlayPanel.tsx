@@ -21,6 +21,9 @@ export interface ScreenContext {
   window_title: string;
   process_name: string;
   visible_text: string;
+  monitor_name: string;
+  screenshot_mime: string;
+  screenshot_base64: string;
 }
 
 export interface Props {
@@ -29,6 +32,8 @@ export interface Props {
   apiKey: string;
   provider: "openai" | "gemini";
   showSettings: boolean;
+  sendScreenImage: boolean;
+  onSendScreenImageChange: (value: boolean) => void;
   onToggleSettings: () => void;
   onSaveApiKey: (key: string) => void;
   onChangeProvider: (provider: "openai" | "gemini") => void;
@@ -51,6 +56,8 @@ export function OverlayPanel(props: Props) {
     apiKey,
     provider,
     showSettings,
+    sendScreenImage,
+    onSendScreenImageChange,
     onToggleSettings,
     onSaveApiKey,
     onChangeProvider,
@@ -195,6 +202,25 @@ export function OverlayPanel(props: Props) {
             </div>
 
             <label className="flex cursor-pointer items-center justify-between text-[12px] text-zinc-300">
+              <span>Send screen image with each message</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={sendScreenImage}
+                onClick={() => onSendScreenImageChange(!sendScreenImage)}
+                className={`relative h-5 w-9 rounded-full transition-colors ${
+                  sendScreenImage ? "bg-indigo-500" : "bg-white/10"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    sendScreenImage ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between text-[12px] text-zinc-300">
               <span>Launch at startup</span>
               <button
                 role="switch"
@@ -225,10 +251,13 @@ export function OverlayPanel(props: Props) {
             <div className="flex min-w-0 items-center gap-2">
               <div className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
               <span className="truncate text-[11px] font-medium text-zinc-300">
-                {screenContext.process_name}
+                {screenContext.monitor_name || "Monitor"}
               </span>
               <span className="truncate text-[11px] text-zinc-500">
-                · {screenContext.window_title}
+                · {screenContext.process_name || "—"}
+              </span>
+              <span className="truncate text-[11px] text-zinc-500">
+                · {screenContext.window_title || "—"}
               </span>
             </div>
             <ChevronDown
@@ -238,9 +267,20 @@ export function OverlayPanel(props: Props) {
             />
           </button>
           {contextExpanded && (
-            <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-white/5 bg-black/30 p-2 text-[11px] leading-relaxed text-zinc-400">
-              {screenContext.visible_text || "(no captured text)"}
-            </pre>
+            <div className="mt-2 space-y-2">
+              {screenContext.screenshot_base64.length > 0 && screenContext.screenshot_mime && (
+                <div className="overflow-hidden rounded-md border border-white/5 bg-black/30">
+                  <img
+                    src={`data:${screenContext.screenshot_mime};base64,${screenContext.screenshot_base64}`}
+                    alt="Captured monitor preview"
+                    className="max-h-40 w-full object-contain object-top"
+                  />
+                </div>
+              )}
+              <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-white/5 bg-black/30 p-2 text-[11px] leading-relaxed text-zinc-400">
+                {screenContext.visible_text || "(no captured text)"}
+              </pre>
+            </div>
           )}
         </div>
       )}

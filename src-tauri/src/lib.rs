@@ -13,12 +13,28 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            hotkey::register_hotkeys(app)?;
-            tray::create_tray(app)?;
+            eprintln!("[ai-overlay] Starting setup...");
 
-            let window = app.get_webview_window("overlay").unwrap();
-            window_manager::configure_overlay_window(&window);
+            if let Err(e) = hotkey::register_hotkeys(app) {
+                eprintln!("[ai-overlay] Hotkey registration failed: {}", e);
+            } else {
+                eprintln!("[ai-overlay] Hotkeys registered.");
+            }
 
+            if let Err(e) = tray::create_tray(app) {
+                eprintln!("[ai-overlay] Tray creation failed: {}", e);
+            } else {
+                eprintln!("[ai-overlay] Tray created.");
+            }
+
+            if let Some(window) = app.get_webview_window("overlay") {
+                window_manager::configure_overlay_window(&window);
+                eprintln!("[ai-overlay] Window configured.");
+            } else {
+                eprintln!("[ai-overlay] ERROR: overlay window not found!");
+            }
+
+            eprintln!("[ai-overlay] Setup complete.");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

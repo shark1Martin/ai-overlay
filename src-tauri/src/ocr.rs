@@ -7,17 +7,18 @@ pub struct OcrResult {
 }
 
 #[cfg(target_os = "windows")]
-pub fn capture_window_and_ocr() -> Result<OcrResult, Box<dyn std::error::Error>> {
+pub fn capture_hwnd_client_and_ocr(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> Result<OcrResult, Box<dyn std::error::Error>> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         SRCCOPY,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
     unsafe {
-        let hwnd = GetForegroundWindow();
         if hwnd == HWND::default() {
             return Ok(OcrResult {
                 text: String::new(),
@@ -48,7 +49,7 @@ pub fn capture_window_and_ocr() -> Result<OcrResult, Box<dyn std::error::Error>>
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width,
-                biHeight: -height, // top-down
+                biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -64,7 +65,7 @@ pub fn capture_window_and_ocr() -> Result<OcrResult, Box<dyn std::error::Error>>
             hbitmap,
             0,
             height as u32,
-            Some(pixels.as_mut_ptr() as *mut _),
+            Some(pixels.as_mut_ptr().cast()),
             &mut bmi,
             DIB_RGB_COLORS,
         );
@@ -74,7 +75,6 @@ pub fn capture_window_and_ocr() -> Result<OcrResult, Box<dyn std::error::Error>>
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(Some(hwnd), hdc_window);
 
-        // Convert BGRA to RGBA for the OCR engine
         for chunk in pixels.chunks_exact_mut(4) {
             chunk.swap(0, 2);
         }
@@ -86,6 +86,22 @@ pub fn capture_window_and_ocr() -> Result<OcrResult, Box<dyn std::error::Error>>
             success: true,
         })
     }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+pub fn capture_window_and_ocr() -> Result<OcrResult, Box<dyn std::error::Error>> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd == HWND::default() {
+        return Ok(OcrResult {
+            text: String::new(),
+            success: false,
+        });
+    }
+    capture_hwnd_client_and_ocr(hwnd)
 }
 
 #[cfg(target_os = "windows")]
@@ -109,13 +125,22 @@ fn run_windows_ocr(
         height as i32,
     )?;
 
-    // Convert to a format OCR accepts (Bgra8 with premultiplied alpha)
     let converted = SoftwareBitmap::Convert(&bitmap, BitmapPixelFormat::Bgra8)?;
 
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
     let result = engine.RecognizeAsync(&converted)?.get()?;
 
     Ok(result.Text()?.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn capture_hwnd_client_and_ocr(
+    _hwnd: isize,
+) -> Result<OcrResult, Box<dyn std::error::Error>> {
+    Ok(OcrResult {
+        text: String::new(),
+        success: false,
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
