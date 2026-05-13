@@ -208,13 +208,14 @@ export function OverlayPanel(props: Props) {
                 role="switch"
                 aria-checked={sendScreenImage}
                 onClick={() => onSendScreenImageChange(!sendScreenImage)}
-                className={`relative h-5 w-9 rounded-full transition-colors ${
+                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
                   sendScreenImage ? "bg-indigo-500" : "bg-white/10"
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                    sendScreenImage ? "translate-x-4" : "translate-x-0.5"
+                  aria-hidden
+                  className={`pointer-events-none absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    sendScreenImage ? "translate-x-4" : "translate-x-0"
                   }`}
                 />
               </button>
@@ -223,16 +224,18 @@ export function OverlayPanel(props: Props) {
             <label className="flex cursor-pointer items-center justify-between text-[12px] text-zinc-300">
               <span>Launch at startup</span>
               <button
+                type="button"
                 role="switch"
                 aria-checked={launchAtStartup}
                 onClick={() => setLaunchAtStartup((v) => !v)}
-                className={`relative h-5 w-9 rounded-full transition-colors ${
+                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
                   launchAtStartup ? "bg-indigo-500" : "bg-white/10"
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                    launchAtStartup ? "translate-x-4" : "translate-x-0.5"
+                  aria-hidden
+                  className={`pointer-events-none absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    launchAtStartup ? "translate-x-4" : "translate-x-0"
                   }`}
                 />
               </button>
