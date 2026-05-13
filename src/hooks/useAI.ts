@@ -7,16 +7,20 @@ interface UseAIOptions {
   apiKey: string;
   provider: AiProvider;
   sendScreenImage: boolean;
+  actOnPc: boolean;
   onAddMessage: (msg: Message) => void;
   onUpdateLastAssistant: (content: string) => void;
+  onAgentStep?: (tool: string, detail: string) => void;
 }
 
 export function useAI({
   apiKey,
   provider,
   sendScreenImage,
+  actOnPc,
   onAddMessage,
   onUpdateLastAssistant,
+  onAgentStep,
 }: UseAIOptions) {
   const [isStreaming, setIsStreaming] = useState(false);
 
@@ -62,16 +66,41 @@ export function useAI({
         }
       );
 
+      const unlistenStep =
+        actOnPc && onAgentStep
+          ? await listen<{ tool?: string; detail?: string }>(
+              `agent-step-${requestId}`,
+              (event) => {
+                const t = event.payload.tool ?? "?";
+                const d = event.payload.detail ?? "";
+                onAgentStep(t, d);
+              }
+            )
+          : null;
+
       try {
-        await invoke("ask_ai_stream", {
-          apiKey,
-          context: contextText,
-          prompt,
-          provider,
-          requestId,
-          screenshotMime: includeShot ? context!.screenshot_mime : null,
-          screenshotBase64: includeShot ? context!.screenshot_base64 : null,
-        });
+        if (actOnPc) {
+          await invoke("run_agent_task_cmd", {
+            apiKey,
+            context: contextText,
+            prompt,
+            provider,
+            requestId,
+            screenshotMime: includeShot ? context!.screenshot_mime : null,
+            screenshotBase64: includeShot ? context!.screenshot_base64 : null,
+            allowComputerControl: true,
+          });
+        } else {
+          await invoke("ask_ai_stream", {
+            apiKey,
+            context: contextText,
+            prompt,
+            provider,
+            requestId,
+            screenshotMime: includeShot ? context!.screenshot_mime : null,
+            screenshotBase64: includeShot ? context!.screenshot_base64 : null,
+          });
+        }
       } catch (err) {
         const errorText = String(err);
         if (!gotResponse) {
@@ -82,9 +111,19 @@ export function useAI({
       } finally {
         setIsStreaming(false);
         unlisten();
+        if (unlistenStep) unlistenStep();
       }
     },
-    [apiKey, provider, sendScreenImage, isStreaming, onAddMessage, onUpdateLastAssistant]
+    [
+      apiKey,
+      provider,
+      sendScreenImage,
+      actOnPc,
+      isStreaming,
+      onAddMessage,
+      onUpdateLastAssistant,
+      onAgentStep,
+    ]
   );
 
   return { sendMessage, isStreaming };

@@ -70,12 +70,22 @@ export default function App() {
     () => localStorage.getItem("send_screen_image") !== "0"
   );
 
+  const [actOnPc, setActOnPc] = useState(() => localStorage.getItem("act_on_pc") === "1");
+  const [agentSteps, setAgentSteps] = useState<string[]>([]);
+
+  const appendAgentStep = useCallback((tool: string, detail: string) => {
+    const line = `${tool}: ${detail}`;
+    setAgentSteps((prev) => [...prev, line]);
+  }, []);
+
   const { sendMessage } = useAI({
     apiKey,
     provider,
     sendScreenImage,
+    actOnPc,
     onAddMessage: appendMessage,
     onUpdateLastAssistant: updateLastAssistantMessage,
+    onAgentStep: actOnPc ? appendAgentStep : undefined,
   });
 
   const { captureContext } = useScreenContext();
@@ -86,6 +96,7 @@ export default function App() {
   const handleUserMessage = useCallback(
     async (msg: { id: string; role: "user"; content: string; timestamp: number }) => {
       appendMessage(msg);
+      setAgentSteps([]);
       const ctx = await captureContext();
       if (ctx) setScreenContext(ctx);
       await sendMessage(msg.content, ctx);
@@ -98,9 +109,15 @@ export default function App() {
     localStorage.setItem("send_screen_image", value ? "1" : "0");
   }, []);
 
+  const persistActOnPc = useCallback((value: boolean) => {
+    setActOnPc(value);
+    localStorage.setItem("act_on_pc", value ? "1" : "0");
+  }, []);
+
   const clearMessages = useCallback(() => {
     setMessages([]);
     setScreenContext(null);
+    setAgentSteps([]);
   }, []);
 
   const saveApiKey = useCallback(
@@ -126,7 +143,10 @@ export default function App() {
       provider={provider}
       showSettings={showSettings}
       sendScreenImage={sendScreenImage}
+      actOnPc={actOnPc}
+      agentSteps={agentSteps}
       onSendScreenImageChange={persistSendScreenImage}
+      onActOnPcChange={persistActOnPc}
       onToggleSettings={() => setShowSettings((v) => !v)}
       onSaveApiKey={saveApiKey}
       onChangeProvider={changeProvider}

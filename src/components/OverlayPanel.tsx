@@ -33,7 +33,10 @@ export interface Props {
   provider: "openai" | "gemini";
   showSettings: boolean;
   sendScreenImage: boolean;
+  actOnPc: boolean;
+  agentSteps: string[];
   onSendScreenImageChange: (value: boolean) => void;
+  onActOnPcChange: (value: boolean) => void;
   onToggleSettings: () => void;
   onSaveApiKey: (key: string) => void;
   onChangeProvider: (provider: "openai" | "gemini") => void;
@@ -57,7 +60,10 @@ export function OverlayPanel(props: Props) {
     provider,
     showSettings,
     sendScreenImage,
+    actOnPc,
+    agentSteps,
     onSendScreenImageChange,
+    onActOnPcChange,
     onToggleSettings,
     onSaveApiKey,
     onChangeProvider,
@@ -202,6 +208,34 @@ export function OverlayPanel(props: Props) {
             </div>
 
             <label className="flex cursor-pointer items-center justify-between text-[12px] text-zinc-300">
+              <span>Act on my PC (desktop tools + web lookup)</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={actOnPc}
+                onClick={() => onActOnPcChange(!actOnPc)}
+                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                  actOnPc ? "bg-amber-600" : "bg-white/10"
+                }`}
+              >
+                <span
+                  aria-hidden
+                  className={`pointer-events-none absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    actOnPc ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </label>
+            {actOnPc && (
+              <p className="text-[11px] leading-relaxed text-amber-200/80">
+                The assistant can drive your session: apps, volume, brightness, shell links, light
+                web search, and more. Mass window close still needs an explicit confirmation flag.
+                Blocked: javascript/vbscript/data URLs. It cannot take remote control beyond these
+                tools—keep click-through on for games so keys go to the game.
+              </p>
+            )}
+
+            <label className="flex cursor-pointer items-center justify-between text-[12px] text-zinc-300">
               <span>Send screen image with each message</span>
               <button
                 type="button"
@@ -285,6 +319,22 @@ export function OverlayPanel(props: Props) {
               </pre>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Agent tool log */}
+      {actOnPc && agentSteps.length > 0 && (
+        <div className="max-h-24 shrink-0 overflow-y-auto border-b border-white/5 bg-amber-950/20 px-3 py-2">
+          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-amber-400/90">
+            Actions
+          </div>
+          <ul className="space-y-0.5 font-mono text-[10px] text-amber-100/90">
+            {agentSteps.map((s, i) => (
+              <li key={i} className="truncate">
+                {s}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

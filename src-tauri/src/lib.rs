@@ -1,9 +1,14 @@
+mod agent;
 mod ai_service;
 mod autostart;
+mod desktop_tools;
 mod hotkey;
+mod input;
 mod ocr;
 mod screen_capture;
+mod system_volume;
 mod tray;
+mod uia_invoke;
 mod window_manager;
 
 use tauri::Manager;
@@ -38,6 +43,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agent::run_agent_task_cmd,
             ai_service::ask_ai,
             ai_service::ask_ai_stream,
             screen_capture::capture_screen_context,
