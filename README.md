@@ -10,6 +10,17 @@ Perception and planning run on **Google Gemini** (vision + function calling); th
 model name is a single constant in `assistant/config.py` (`MODEL_NAME`, overridable
 via `ASSISTANT_MODEL`).
 
+To survive free-tier rate limits, the LLM layer is a **fallback chain**: providers
+are tried in order (`ASSISTANT_PROVIDERS`, default `gemini,groq,custom`), and when
+one exhausts its quota mid-task the next takes over seamlessly — every provider is
+stateless and replays the full conversation history. `groq` needs only
+`GROQ_API_KEY` (free at console.groq.com); `custom` is any OpenAI-compatible
+endpoint (OpenRouter, Cerebras, GitHub Models, local Ollama) via
+`OPENAI_COMPAT_BASE_URL` / `_API_KEY` / `_MODEL`. Providers without keys are
+skipped. Screenshots are sent only to vision-capable models (auto-detected from
+the model name, overridable with `GROQ_VISION` / `OPENAI_COMPAT_VISION`); text-only
+models get a placeholder note instead.
+
 > **Note — what changed from the previous version of this repo:** the repo previously
 > contained a Tauri 2 + React + Rust screen-overlay assistant (`src/`, `src-tauri/`).
 > That code is left in place untouched, but it is superseded by this Python assistant,

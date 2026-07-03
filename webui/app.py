@@ -110,10 +110,10 @@ def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
 
     if llm_factory is None:
 
-        def llm_factory():  # real Gemini client, created per run
-            from assistant.llm import GeminiClient
+        def llm_factory():  # real provider chain, created per run
+            from assistant.llm import build_default_chain
 
-            return GeminiClient()
+            return build_default_chain()
 
     app.state.llm_factory = llm_factory
 

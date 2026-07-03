@@ -1,28 +1,82 @@
-"""Gemini client: vision + function calling behind a small mockable interface.
+"""LLM layer: vision + function calling behind a small mockable interface.
 
 The agent only depends on two methods (`start`, `continue_with_tool_results`)
-returning an `LLMReply`, so tests substitute a scripted fake without network.
+returning an `LLMReply` — normally served by a `FallbackChain` of providers.
+
+Providers are STATELESS: each implements `complete(history) -> LLMReply` and
+converts the chain's canonical history to its own wire format per request.
+That is what makes mid-task failover correct — when one provider hits its
+quota, the next replays the full transcript and continues seamlessly.
+
+  GeminiProvider       google-genai SDK (vision + tools)
+  OpenAICompatProvider any /chat/completions endpoint: Groq, OpenRouter,
+                       Cerebras, GitHub Models, local Ollama
 """
 
 from __future__ import annotations
 
+import base64
+import json
+import logging
+import os
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import config
+
+log = logging.getLogger("assistant.llm")
+
 
 # --- Interface ----------------------------------------------------------------
 @dataclass
 class ToolCall:
     name: str
     args: dict
+    id: str = ""  # provider call id (synthesized when the provider has none)
 
 
 @dataclass
 class LLMReply:
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
+
+
+# --- Canonical conversation history --------------------------------------------
+@dataclass
+class UserTurn:
+    text: str
+
+
+@dataclass
+class AssistantTurn:
+    text: str
+    tool_calls: list[ToolCall]
+
+
+@dataclass
+class ToolResultsTurn:
+    # (tool_call_id, tool_name, result_dict) aligned with the previous
+    # AssistantTurn's tool_calls.
+    results: list[tuple[str, str, dict]]
+    images: list[Path] = field(default_factory=list)
+
+
+History = list  # list[UserTurn | AssistantTurn | ToolResultsTurn]
+
+
+# --- Provider failure taxonomy --------------------------------------------------
+class ProviderFailure(Exception):
+    """Base: the chain fails over to the next provider on any of these."""
+
+
+class QuotaExhausted(ProviderFailure):
+    """HTTP 429 / RESOURCE_EXHAUSTED — rate or daily quota hit."""
+
+
+class ProviderUnavailable(ProviderFailure):
+    """Persistent 5xx, network failure, or a bad key/config."""
 
 
 SYSTEM_PROMPT = """\
@@ -220,65 +274,82 @@ TOOL_DECLARATIONS = [
 ]
 
 
-class GeminiClient:
-    """Chat session against the configured Gemini model with our tool set.
+# --- Gemini provider -------------------------------------------------------------
+def _history_to_gemini_contents(history: History, types) -> list:
+    contents = []
+    for turn in history:
+        if isinstance(turn, UserTurn):
+            contents.append(types.Content(role="user", parts=[types.Part(text=turn.text)]))
+        elif isinstance(turn, AssistantTurn):
+            parts = []
+            if turn.text:
+                parts.append(types.Part(text=turn.text))
+            for tc in turn.tool_calls:
+                parts.append(
+                    types.Part(function_call=types.FunctionCall(name=tc.name, args=tc.args))
+                )
+            if parts:
+                contents.append(types.Content(role="model", parts=parts))
+        elif isinstance(turn, ToolResultsTurn):
+            parts = [
+                types.Part.from_function_response(name=name, response={"result": result})
+                for (_id, name, result) in turn.results
+            ]
+            for image in turn.images:
+                parts.append(
+                    types.Part.from_bytes(data=Path(image).read_bytes(), mime_type="image/png")
+                )
+            contents.append(types.Content(role="user", parts=parts))
+    return contents
 
-    Uses the supported `google-genai` SDK (the older `google-generativeai`
-    package is end-of-life).
-    """
 
-    MAX_RETRIES = 4
+class GeminiProvider:
+    """Stateless Gemini completion via the supported `google-genai` SDK
+    (the older `google-generativeai` package is end-of-life)."""
+
+    TRANSIENT_RETRIES = 3
 
     def __init__(self, model_name: str | None = None) -> None:
         from google import genai
-        from google.genai import types
+        from google.genai import errors, types
 
         self._types = types
+        self._errors = errors
         self._client = genai.Client(api_key=config.get_api_key())
-        self._model_name = model_name or config.MODEL_NAME
-        self._chat = None
+        self.model = model_name or config.MODEL_NAME
+        self.name = f"gemini:{self.model}"
 
-    def start(self, task: str) -> LLMReply:
+    def complete(self, history: History) -> LLMReply:
         types = self._types
-        self._chat = self._client.chats.create(
-            model=self._model_name,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
-            ),
+        contents = _history_to_gemini_contents(history, types)
+        gen_config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
         )
-        return self._send(f"Task from the user: {task}")
-
-    def continue_with_tool_results(
-        self, results: list[tuple[str, dict]], images: list[Path] | None = None
-    ) -> LLMReply:
-        types = self._types
-        parts = [
-            types.Part.from_function_response(name=name, response={"result": result})
-            for name, result in results
-        ]
-        for image in images or []:
-            parts.append(
-                types.Part.from_bytes(data=Path(image).read_bytes(), mime_type="image/png")
-            )
-        return self._send(parts)
-
-    def _send(self, content) -> LLMReply:
-        # Transient 429/5xx retry with exponential backoff (mirrors the retry
-        # policy the previous Rust client used).
         last_error: Exception | None = None
-        for attempt in range(self.MAX_RETRIES):
+        for attempt in range(self.TRANSIENT_RETRIES):
             try:
-                response = self._chat.send_message(content)
+                response = self._client.models.generate_content(
+                    model=self.model, contents=contents, config=gen_config
+                )
                 return self._parse(response)
-            except Exception as e:  # SDK raises several exception types for HTTP errors
+            except self._errors.APIError as e:
+                code = getattr(e, "code", None)
                 msg = str(e)
-                if any(code in msg for code in ("429", "500", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE")):
+                if code == 429 or "RESOURCE_EXHAUSTED" in msg:
+                    raise QuotaExhausted(f"{self.name}: {msg[:300]}") from e
+                if code in (500, 502, 503) or "UNAVAILABLE" in msg:
                     last_error = e
-                    time.sleep(2**attempt)
+                    time.sleep(1 + attempt)
                     continue
+                # 400/401/403 etc.: bad key or request — this provider is out.
+                raise ProviderUnavailable(f"{self.name}: {msg[:300]}") from e
+            except (QuotaExhausted, ProviderUnavailable):
                 raise
-        raise RuntimeError(f"Gemini request failed after {self.MAX_RETRIES} retries: {last_error}")
+            except Exception as e:  # DNS/TLS/socket-level failures
+                last_error = e
+                time.sleep(1 + attempt)
+        raise ProviderUnavailable(f"{self.name}: gave up after retries: {last_error}")
 
     @staticmethod
     def _parse(response) -> LLMReply:
@@ -287,7 +358,237 @@ class GeminiClient:
         for part in candidate.content.parts or []:
             if getattr(part, "function_call", None) and part.function_call.name:
                 fc = part.function_call
-                reply.tool_calls.append(ToolCall(name=fc.name, args=dict(fc.args)))
+                reply.tool_calls.append(
+                    ToolCall(name=fc.name, args=dict(fc.args), id=f"g_{uuid.uuid4().hex[:8]}")
+                )
             elif getattr(part, "text", None):
                 reply.text += part.text
         return reply
+
+
+# --- OpenAI-compatible provider (Groq, OpenRouter, Cerebras, Ollama, ...) --------
+def _history_to_openai_messages(history: History, supports_vision: bool) -> list[dict]:
+    messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    for turn in history:
+        if isinstance(turn, UserTurn):
+            messages.append({"role": "user", "content": turn.text})
+        elif isinstance(turn, AssistantTurn):
+            msg: dict = {"role": "assistant", "content": turn.text or None}
+            if turn.tool_calls:
+                msg["tool_calls"] = [
+                    {
+                        "id": tc.id or f"call_{i}",
+                        "type": "function",
+                        "function": {"name": tc.name, "arguments": json.dumps(tc.args, default=str)},
+                    }
+                    for i, tc in enumerate(turn.tool_calls)
+                ]
+            messages.append(msg)
+        elif isinstance(turn, ToolResultsTurn):
+            for call_id, _name, result in turn.results:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": json.dumps(result, default=str),
+                    }
+                )
+            if turn.images:
+                if supports_vision:
+                    content: list[dict] = [{"type": "text", "text": "Screenshot(s) attached."}]
+                    for image in turn.images:
+                        b64 = base64.b64encode(Path(image).read_bytes()).decode()
+                        content.append(
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/png;base64,{b64}"},
+                            }
+                        )
+                    messages.append({"role": "user", "content": content})
+                else:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "[A screenshot was captured but this model cannot view "
+                            "images. Rely on the textual tool results instead.]",
+                        }
+                    )
+    return messages
+
+
+class OpenAICompatProvider:
+    """Any /chat/completions endpoint with function calling.
+
+    Our TOOL_DECLARATIONS are plain JSON-schema dicts, so they map 1:1 into the
+    OpenAI `tools` format. Uses httpx directly — no per-provider SDK needed.
+    """
+
+    TRANSIENT_RETRIES = 3
+
+    def __init__(
+        self,
+        name: str,
+        base_url: str,
+        api_key: str,
+        model: str,
+        supports_vision: bool | None = None,
+        transport=None,  # test seam: httpx.MockTransport
+    ) -> None:
+        import httpx
+
+        self.name = f"{name}:{model}"
+        self.model = model
+        self._url = base_url.rstrip("/") + "/chat/completions"
+        if supports_vision is None:
+            supports_vision = any(m in model.lower() for m in config.VISION_MODEL_MARKERS)
+        self.supports_vision = supports_vision
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        self._http = httpx.Client(headers=headers, timeout=120.0, transport=transport)
+
+    def complete(self, history: History) -> LLMReply:
+        body = {
+            "model": self.model,
+            "messages": _history_to_openai_messages(history, self.supports_vision),
+            "tools": [{"type": "function", "function": d} for d in TOOL_DECLARATIONS],
+            "tool_choice": "auto",
+        }
+        last_error: str | None = None
+        for attempt in range(self.TRANSIENT_RETRIES):
+            try:
+                resp = self._http.post(self._url, json=body)
+            except Exception as e:
+                last_error = str(e)
+                time.sleep(1 + attempt)
+                continue
+            if resp.status_code == 429:
+                retry_after = resp.headers.get("retry-after", "?")
+                raise QuotaExhausted(
+                    f"{self.name}: 429 (retry-after: {retry_after}) {resp.text[:200]}"
+                )
+            if resp.status_code in (500, 502, 503, 504):
+                last_error = f"{resp.status_code}: {resp.text[:200]}"
+                time.sleep(1 + attempt)
+                continue
+            if resp.status_code != 200:
+                raise ProviderUnavailable(f"{self.name}: {resp.status_code}: {resp.text[:300]}")
+            return self._parse(resp.json())
+        raise ProviderUnavailable(f"{self.name}: gave up after retries: {last_error}")
+
+    @staticmethod
+    def _parse(data: dict) -> LLMReply:
+        message = data["choices"][0]["message"]
+        reply = LLMReply(text=message.get("content") or "")
+        for tc in message.get("tool_calls") or []:
+            try:
+                args = json.loads(tc["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            reply.tool_calls.append(
+                ToolCall(name=tc["function"]["name"], args=args, id=tc.get("id", ""))
+            )
+        return reply
+
+
+# --- Fallback chain ---------------------------------------------------------------
+class FallbackChain:
+    """Implements the agent-facing interface over an ordered provider list.
+
+    On QuotaExhausted/ProviderUnavailable the next provider takes over with the
+    full canonical history. The switch is sticky for the rest of the run; each
+    new run starts back at the first provider (per-minute quotas recover). If
+    the LAST provider hits quota there is nothing to fall through to, so it
+    backs off and retries before giving up.
+    """
+
+    def __init__(self, providers: list, last_resort_attempts: int = 4, backoff: float = 5.0):
+        if not providers:
+            raise ValueError("FallbackChain needs at least one provider")
+        self.providers = providers
+        self.last_resort_attempts = last_resort_attempts
+        self.backoff = backoff
+        self.history: History = []
+        self._active = 0
+
+    def start(self, task: str) -> LLMReply:
+        self.history = [UserTurn(f"Task from the user: {task}")]
+        self._active = 0
+        return self._complete()
+
+    def continue_with_tool_results(
+        self, results: list[tuple[str, dict]], images: list[Path] | None = None
+    ) -> LLMReply:
+        last_calls = next(
+            (t.tool_calls for t in reversed(self.history) if isinstance(t, AssistantTurn)), []
+        )
+        triples = []
+        for i, (name, result) in enumerate(results):
+            # The agent returns results in tool_calls order, so align by index.
+            if i < len(last_calls) and last_calls[i].name == name:
+                call_id = last_calls[i].id or f"call_{len(self.history)}_{i}"
+            else:
+                call_id = f"call_{len(self.history)}_{i}"
+            triples.append((call_id, name, result))
+        self.history.append(ToolResultsTurn(results=triples, images=list(images or [])))
+        return self._complete()
+
+    def _complete(self) -> LLMReply:
+        errors: list[str] = []
+        for idx in range(self._active, len(self.providers)):
+            provider = self.providers[idx]
+            is_last = idx == len(self.providers) - 1
+            attempts = self.last_resort_attempts if is_last else 1
+            for attempt in range(attempts):
+                try:
+                    reply = provider.complete(self.history)
+                except ProviderFailure as e:
+                    errors.append(str(e))
+                    log.warning("provider failed: %s", e)
+                    if is_last and attempt < attempts - 1 and isinstance(e, QuotaExhausted):
+                        time.sleep(self.backoff * (attempt + 1))
+                        continue
+                    break  # fail over to the next provider
+                if idx != self._active:
+                    log.warning("failed over to provider %s", provider.name)
+                self._active = idx
+                self.history.append(AssistantTurn(text=reply.text, tool_calls=reply.tool_calls))
+                return reply
+        raise RuntimeError("All LLM providers failed: " + " | ".join(errors))
+
+
+def build_default_chain() -> FallbackChain:
+    """Assemble the chain from env config, skipping unconfigured providers."""
+    providers: list = []
+    for name in config.get_provider_order():
+        if name == "gemini" and os.environ.get("GEMINI_API_KEY", "").strip():
+            providers.append(GeminiProvider())
+        elif name == "groq" and os.environ.get("GROQ_API_KEY", "").strip():
+            vision_env = os.environ.get("GROQ_VISION", "").strip()
+            providers.append(
+                OpenAICompatProvider(
+                    "groq",
+                    config.GROQ_BASE_URL,
+                    os.environ["GROQ_API_KEY"].strip(),
+                    config.GROQ_MODEL,
+                    supports_vision=vision_env in ("1", "true") if vision_env else None,
+                )
+            )
+        elif name == "custom" and config.OPENAI_COMPAT_BASE_URL and config.OPENAI_COMPAT_MODEL:
+            vision_env = os.environ.get("OPENAI_COMPAT_VISION", "").strip()
+            providers.append(
+                OpenAICompatProvider(
+                    "custom",
+                    config.OPENAI_COMPAT_BASE_URL,
+                    os.environ.get("OPENAI_COMPAT_API_KEY", ""),
+                    config.OPENAI_COMPAT_MODEL,
+                    supports_vision=vision_env in ("1", "true") if vision_env else None,
+                )
+            )
+    if not providers:
+        raise RuntimeError(
+            "No LLM provider is configured. Set GEMINI_API_KEY and/or GROQ_API_KEY "
+            "(or OPENAI_COMPAT_BASE_URL + OPENAI_COMPAT_MODEL) — see .env.example."
+        )
+    log.info("LLM chain: %s", " -> ".join(p.name for p in providers))
+    return FallbackChain(providers)

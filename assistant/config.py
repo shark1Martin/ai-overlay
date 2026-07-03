@@ -19,7 +19,12 @@ except ImportError:  # pragma: no cover - dotenv is in requirements but optional
 # --- Runtime model -----------------------------------------------------------
 # Single constant so the model can be swapped in one place. Must support vision
 # + function calling. Override with the ASSISTANT_MODEL env var.
-MODEL_NAME: str = os.environ.get("ASSISTANT_MODEL", "gemini-2.5-pro")
+def _clean_model(value: str) -> str:
+    """Guard against stray whitespace/slashes in env-provided model names."""
+    return value.strip().strip("/")
+
+
+MODEL_NAME: str = _clean_model(os.environ.get("ASSISTANT_MODEL", "gemini-2.5-pro"))
 
 
 def get_api_key() -> str:
@@ -31,6 +36,29 @@ def get_api_key() -> str:
             "and either `set GEMINI_API_KEY=...` or put it in a .env file (see .env.example)."
         )
     return key
+
+
+# --- Provider fallback chain ---------------------------------------------------
+# Ordered list of providers to try; on quota exhaustion the agent falls through
+# to the next one mid-task. Providers without a configured key are skipped.
+#   gemini -> GEMINI_API_KEY (vision + tools; first because it sees screenshots)
+#   groq   -> GROQ_API_KEY   (OpenAI-compatible, huge free tier)
+#   custom -> OPENAI_COMPAT_BASE_URL/_API_KEY/_MODEL (OpenRouter, Cerebras,
+#             GitHub Models, local Ollama - anything OpenAI-compatible)
+def get_provider_order() -> list[str]:
+    raw = os.environ.get("ASSISTANT_PROVIDERS", "gemini,groq,custom")
+    return [name.strip().lower() for name in raw.split(",") if name.strip()]
+
+
+GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
+GROQ_MODEL: str = _clean_model(os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"))
+
+OPENAI_COMPAT_BASE_URL: str = os.environ.get("OPENAI_COMPAT_BASE_URL", "").strip().rstrip("/")
+OPENAI_COMPAT_MODEL: str = _clean_model(os.environ.get("OPENAI_COMPAT_MODEL", ""))
+
+# Substrings that mark an OpenAI-compatible model as vision-capable; overridable
+# per provider with GROQ_VISION / OPENAI_COMPAT_VISION = 1|0.
+VISION_MODEL_MARKERS = ("llama-4", "scout", "maverick", "vision", "-vl", "pixtral", "gemma3")
 
 
 # --- Scope -------------------------------------------------------------------
