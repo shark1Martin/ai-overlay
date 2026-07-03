@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desktop Assistant</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Desktop Assistant</h1>
+    <button id="undo-btn" title="Roll back every change made by the last run">&#8630; Undo last run</button>
+  </header>
+
+  <main>
+    <section id="chat" aria-live="polite"></section>
+
+    <div id="approval-panel" class="hidden">
+      <h2 id="approval-title"></h2>
+      <div id="approval-plan"></div>
+      <div class="approval-buttons">
+        <button id="approve-btn" class="approve">Approve</button>
+        <button id="cancel-btn" class="cancel">Cancel</button>
+      </div>
+    </div>
+
+    <form id="input-form" autocomplete="off">
+      <input id="input-box" type="text"
+             placeholder="Describe a task, or answer the assistant's question..." />
+      <button type="submit" id="send-btn">Send</button>
+    </form>
+  </main>
+
+  <aside>
+    <h2>Live log</h2>
+    <div id="log"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
