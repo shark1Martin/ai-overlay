@@ -1,5 +1,6 @@
 mod agent;
 mod ai_service;
+mod gemini_retry;
 mod autostart;
 mod desktop_tools;
 mod hotkey;

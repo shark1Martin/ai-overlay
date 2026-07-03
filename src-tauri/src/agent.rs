@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
 use crate::desktop_tools;
+use crate::gemini_retry;
 
 const MAX_AGENT_STEPS: usize = 80;
 
@@ -251,7 +252,7 @@ async fn run_agent_gemini(
     screenshot_base64: &Option<String>,
 ) -> Result<(), String> {
     let client = http_client();
-    let url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent";
+    let url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent";
 
     let mut contents: Vec<Value> =
         vec![gemini_user_turn(prompt, context, screenshot_mime, screenshot_base64)];
@@ -263,24 +264,7 @@ async fn run_agent_gemini(
             "toolConfig": { "functionCallingConfig": { "mode": "AUTO" } }
         });
 
-        let resp = client
-            .post(url)
-            .header("x-goog-api-key", api_key)
-            .header("Content-Type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("Gemini request failed: {}", e))?;
-
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| e.to_string())?;
-        if !status.is_success() {
-            return Err(format!(
-                "Gemini error ({}): {}",
-                status,
-                &text[..text.len().min(400)]
-            ));
-        }
+        let text = gemini_retry::post_json_body(&client, url, api_key, &body).await?;
 
         let json: Value = serde_json::from_str(&text).map_err(|e| format!("Parse: {}", e))?;
         let cand = json["candidates"]

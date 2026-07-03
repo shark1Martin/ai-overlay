@@ -5,10 +5,12 @@ use futures::StreamExt;
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::gemini_retry;
+
 const GEMINI_GENERATE_URL: &str =
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent";
 const GEMINI_STREAM_URL: &str =
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse";
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse";
 
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -196,21 +198,8 @@ async fn ask_gemini(
         "contents": [{ "parts": parts }]
     });
 
-    let resp = client
-        .post(GEMINI_GENERATE_URL)
-        .header("x-goog-api-key", api_key)
-        .header("Content-Type", "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Gemini request failed: {}", format_reqwest_error(e)))?;
-
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| format!("Read failed: {}", e))?;
-
-    if !status.is_success() {
-        return Err(format!("Gemini error ({}): {}", status, truncate(&text, 200)));
-    }
+    let text =
+        gemini_retry::post_json_body(&client, GEMINI_GENERATE_URL, api_key, &body).await?;
 
     let json: GeminiResponse =
         serde_json::from_str(&text).map_err(|e| format!("Parse failed: {}", e))?;
@@ -364,20 +353,8 @@ async fn stream_gemini(
         "contents": [{ "parts": parts }]
     });
 
-    let resp = client
-        .post(GEMINI_STREAM_URL)
-        .header("x-goog-api-key", api_key)
-        .header("Content-Type", "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Gemini request failed: {}", format_reqwest_error(e)))?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let err_text = resp.text().await.unwrap_or_default();
-        return Err(format!("Gemini error ({}): {}", status, truncate(&err_text, 200)));
-    }
+    let resp =
+        gemini_retry::post_json_for_stream(&client, GEMINI_STREAM_URL, api_key, &body).await?;
 
     let mut stream = resp.bytes_stream();
     let mut buffer = String::new();
