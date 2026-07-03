@@ -1,0 +1,82 @@
+"""Central configuration: API keys, model, scope roots, autonomy limits.
+
+Everything path-related is computed at runtime (never hardcode a username).
+"""
+
+from __future__ import annotations
+
+import os
+import string
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:  # pragma: no cover - dotenv is in requirements but optional at runtime
+    pass
+
+# --- Runtime model -----------------------------------------------------------
+# Single constant so the model can be swapped in one place. Must support vision
+# + function calling. Override with the ASSISTANT_MODEL env var.
+MODEL_NAME: str = os.environ.get("ASSISTANT_MODEL", "gemini-2.5-pro")
+
+
+def get_api_key() -> str:
+    """Return GEMINI_API_KEY or raise with a clear, actionable message."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError(
+            "GEMINI_API_KEY is not set. Get a key from https://aistudio.google.com/apikey "
+            "and either `set GEMINI_API_KEY=...` or put it in a .env file (see .env.example)."
+        )
+    return key
+
+
+# --- Scope -------------------------------------------------------------------
+def _detect_data_drives() -> list[Path]:
+    """Fixed drives other than the system drive count as user data drives."""
+    system_drive = os.environ.get("SystemDrive", "C:").upper().rstrip("\\")
+    drives: list[Path] = []
+    for letter in string.ascii_uppercase:
+        root = f"{letter}:\\"
+        if f"{letter}:" == system_drive:
+            continue
+        if os.path.exists(root):
+            drives.append(Path(root))
+    return drives
+
+
+def get_allowed_roots() -> list[Path]:
+    """The current user's profile plus any non-system data drives."""
+    roots = [Path.home()]
+    roots.extend(_detect_data_drives())
+    return roots
+
+
+def get_denied_roots() -> list[Path]:
+    """System paths that are hard-refused even though the account could touch them."""
+    system_drive = os.environ.get("SystemDrive", "C:")
+    return [
+        Path(os.environ.get("SystemRoot", f"{system_drive}\\Windows")),
+        Path(os.environ.get("ProgramFiles", f"{system_drive}\\Program Files")),
+        Path(os.environ.get("ProgramFiles(x86)", f"{system_drive}\\Program Files (x86)")),
+        Path(os.environ.get("ProgramData", f"{system_drive}\\ProgramData")),
+    ]
+
+
+# --- Autonomy ----------------------------------------------------------------
+# "supervised": every batch mutation dry-runs and blocks on the approval gate
+# (the only level currently implemented; the constant exists so a future
+# "readonly" or "full" level has a single switch point).
+AUTONOMY_LEVEL: str = "supervised"
+
+MAX_STEPS: int = int(os.environ.get("ASSISTANT_MAX_STEPS", "40"))
+# Abort after this many consecutive identical tool calls (runaway protection).
+NO_PROGRESS_LIMIT: int = 3
+# Seconds a single shell command may run.
+SHELL_TIMEOUT: int = 60
+
+# --- Paths -------------------------------------------------------------------
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LOGS_DIR = REPO_ROOT / "logs"
