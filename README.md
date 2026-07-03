@@ -1,40 +1,129 @@
-# AI Overlay
+# Desktop Assistant
 
-A Windows AI assistant overlay built with Tauri 2 + React that floats above all applications. Press **Ctrl+Space** to toggle the overlay, which captures screen context and provides AI-powered responses.
+A Python assistant for Windows 10/11 that completes computer tasks on your behalf:
+it types, clicks, scrolls, runs PowerShell, manages files, and drives a real browser
+to fulfil natural-language requests — then **verifies** what it did and reports back.
+Every mutation is dry-run first, gated on your explicit approval, journaled, and
+reversible with one Undo click.
 
-## Features
+Perception and planning run on **Google Gemini** (vision + function calling); the
+model name is a single constant in `assistant/config.py` (`MODEL_NAME`, overridable
+via `ASSISTANT_MODEL`).
 
-- Always-on-top transparent overlay panel
-- Global hotkey (Ctrl+Space) to show/hide
-- Screen context capture via Windows UI Automation
-- Streaming AI responses (OpenAI GPT-4o)
-- Glassmorphism UI with drag support
-- System tray with quick controls
-
-## Prerequisites
-
-- [Rust](https://rustup.rs/) (1.70+)
-- [Node.js](https://nodejs.org/) (18+)
-- Windows 10/11
+> **Note — what changed from the previous version of this repo:** the repo previously
+> contained a Tauri 2 + React + Rust screen-overlay assistant (`src/`, `src-tauri/`).
+> That code is left in place untouched, but it is superseded by this Python assistant,
+> which is a ground-up rebuild with a different architecture: a FastAPI web UI instead
+> of an overlay, a code-first agent loop instead of pure GUI actions, and server-side
+> safety rails (scope checks, dry-run approval gate, undo journal) that the old version
+> did not have. The Rust agent's Gemini retry policy and function-calling tool design
+> informed `assistant/llm.py`. One deliberate deviation from the original dependency
+> list: the `google-generativeai` SDK is end-of-life, so `assistant/llm.py` uses its
+> supported successor `google-genai`.
 
 ## Setup
 
-```bash
-npm install
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt
+.\.venv\Scripts\python -m playwright install chromium
+
+copy .env.example .env   # then put your real GEMINI_API_KEY in .env
 ```
 
-Set your OpenAI API key in the overlay settings panel (gear icon).
+Get a Gemini API key at https://aistudio.google.com/apikey. The app fails with a
+clear message if the key is missing.
 
-## Development
+## Run
 
-```bash
-npm run tauri dev
+```powershell
+.\.venv\Scripts\python main.py        # UI at http://127.0.0.1:8300
 ```
 
-## Build
+Open the URL, type a task into the chat box, and watch the agent's steps stream
+live in the right-hand log. When the agent needs input it asks inline; when it
+wants to mutate files it shows a before→after plan with **Approve / Cancel**
+buttons and blocks until you decide. The **Undo last run** button rolls back
+everything the most recent run changed.
 
-```bash
-npm run tauri build
+## Tests
+
+```powershell
+.\.venv\Scripts\python -m pytest tests/ -v
 ```
 
-The installer will be in `src-tauri/target/release/bundle/`.
+The acceptance suite mocks only the LLM planning step; the agent loop, scope
+checks, approval gate, journal, undo, and HTTP endpoints all run for real
+against a temp folder.
+
+## Architecture
+
+```
+assistant/
+  config.py     env keys, MODEL_NAME, allowed/denied roots, MAX_STEPS
+  agent.py      observe -> plan -> act -> verify loop; approval + journal wiring
+  llm.py        Gemini client (vision + function calling) behind a mockable interface
+  safety.py     scope checks, shell screening, blocking ApprovalGate / AnswerBox
+  journal.py    per-run undo journal (JSONL) + undo_last_run()
+  tools/
+    shell.py    run_shell via PowerShell (primary path for anything scriptable)
+    files.py    journaled list/read/rename/move/copy/soft-delete
+    screen.py   mss screenshots (vision input)
+    gui.py      pywinauto/UI Automation first, pyautogui fallback (controls OTHER apps)
+    windows.py  window list/focus/resize
+    web.py      Playwright browser control
+webui/
+  app.py        FastAPI: SSE streaming, approval/answer/undo endpoints
+  static/       single-page chat UI (plain HTML/CSS/JS)
+logs/<run_id>/  actions.log + journal.jsonl + trash/ per task
+tests/          end-to-end acceptance suite
+main.py         entry point (uvicorn)
+```
+
+### How the agent decides
+
+Per step it picks the most reliable path, in order: **script it** (PowerShell/
+Python via `run_shell` or the file tools) → **drive the browser** (Playwright,
+never blind clicks) → **GUI automation** (UI Automation by control name/role;
+raw coordinates only as a last resort).
+
+## Safety model
+
+The rails live in the agent and tool wrappers — the web UI only *surfaces*
+them. Bypassing the UI cannot bypass the gates.
+
+- **Scope.** Operations are allowed inside the current user's profile (computed
+  at runtime) and non-system data drives. `C:\Windows`, `C:\Program Files`,
+  `C:\Program Files (x86)`, and `C:\ProgramData` are hard-refused, including
+  paths that merely *resolve* there. Free-form shell commands are screened for
+  system paths, registry edits, shutdowns, formats, etc.
+- **Dry-run + approval gate.** Every batch mutation goes through
+  `apply_file_operations`: the full before→after plan is validated, shown to
+  you, and the agent **blocks** until you Approve or Cancel.
+- **Undo journal.** Every mutating action is journaled (original names recorded
+  before any rename) in `logs/<run_id>/journal.jsonl`. `POST /api/undo` (the
+  Undo button) reverses the last run. Deletes are soft — items move to the
+  run's `trash/` folder, never permanently removed.
+- **Hard stops.** Permanent deletion, overwriting existing files, sending
+  messages/email, submitting forms, purchases, and credentials are never done
+  autonomously. Typing/filling anything credential-shaped is refused outright.
+- **Runaway protection.** `MAX_STEPS` per task plus detection of the same tool
+  call repeating with identical arguments.
+
+## Worked walkthrough
+
+Task: *“Go through my files in `C:\Users\you\Desktop\projects` and rename all
+the folders using an x-y-z convention.”*
+
+1. The convention is ambiguous, so the agent asks inline: *“What exact naming
+   convention should I use?”* You reply: *“lowercase kebab-case”*.
+2. It lists the directory, then proposes a dry-run plan:
+   `Holiday Photos → holiday-photos`, `Tax Documents 2024 → tax-documents-2024`, …
+   The approval panel renders the diff; nothing has touched the disk yet.
+3. You click **Approve**. The renames execute through the journaled file tool.
+4. The agent re-lists the directory, confirms the new names match the plan, and
+   reports: *“Renamed 3 folders and verified by re-listing.”*
+5. Changed your mind? Click **Undo last run** — the journal replays in reverse
+   and the original names come back.
+
+This exact flow is what `tests/test_acceptance.py` automates.
