@@ -168,6 +168,35 @@ class TestOpenAICompatProvider:
         reply = make_provider(handler).complete([UserTurn("hi")])
         assert reply.text == "done!" and reply.tool_calls == []
 
+    def test_tool_use_failed_is_retried(self):
+        """Malformed tool-call generations (Groq 400 tool_use_failed) must be
+        regenerated, not treated as a dead provider."""
+        calls = {"n": 0}
+
+        def handler(request):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return httpx.Response(
+                    400,
+                    json={"error": {"code": "tool_use_failed", "failed_generation": "<function=x>"}},
+                )
+            return httpx.Response(
+                200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+            )
+
+        reply = make_provider(handler).complete([UserTurn("hi")])
+        assert reply.text == "ok"
+        assert calls["n"] == 3
+
+    def test_persistent_tool_use_failed_raises_unavailable(self):
+        def handler(request):
+            return httpx.Response(
+                400, json={"error": {"code": "tool_use_failed", "failed_generation": "<junk>"}}
+            )
+
+        with pytest.raises(ProviderUnavailable, match="tool_use_failed"):
+            make_provider(handler).complete([UserTurn("hi")])
+
 
 # --- Fallback chain -----------------------------------------------------------------
 class DeadProvider:

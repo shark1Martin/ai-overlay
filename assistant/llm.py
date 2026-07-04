@@ -538,6 +538,11 @@ class OpenAICompatProvider:
                 last_error = f"{resp.status_code}: {resp.text[:200]}"
                 time.sleep(1 + attempt)
                 continue
+            if resp.status_code == 400 and "tool_use_failed" in resp.text:
+                # The model emitted malformed tool-call syntax; a regeneration
+                # usually fixes it. Not a provider/config failure.
+                last_error = f"tool_use_failed: {resp.text[:200]}"
+                continue
             if resp.status_code != 200:
                 raise ProviderUnavailable(f"{self.name}: {resp.status_code}: {resp.text[:300]}")
             return self._parse(resp.json())

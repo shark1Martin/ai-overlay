@@ -24,7 +24,9 @@ def _clean_model(value: str) -> str:
     return value.strip().strip("/")
 
 
-MODEL_NAME: str = _clean_model(os.environ.get("ASSISTANT_MODEL", "gemini-2.5-pro"))
+# Default to flash: pro's free-tier quota is a handful of requests per day,
+# which one agent task exhausts. Override with ASSISTANT_MODEL for paid keys.
+MODEL_NAME: str = _clean_model(os.environ.get("ASSISTANT_MODEL", "gemini-2.5-flash"))
 
 
 def get_api_key() -> str:
@@ -51,7 +53,10 @@ def get_provider_order() -> list[str]:
 
 
 GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
-GROQ_MODEL: str = _clean_model(os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"))
+# gpt-oss-120b is markedly more reliable at tool calling than the Llama 3.x
+# hosts (llama-3.3 tends to emit malformed pseudo-XML tool calls under a large
+# tool set). Text-only; screenshots fall back to the placeholder note.
+GROQ_MODEL: str = _clean_model(os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"))
 
 OPENAI_COMPAT_BASE_URL: str = os.environ.get("OPENAI_COMPAT_BASE_URL", "").strip().rstrip("/")
 OPENAI_COMPAT_MODEL: str = _clean_model(os.environ.get("OPENAI_COMPAT_MODEL", ""))
