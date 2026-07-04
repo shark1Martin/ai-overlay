@@ -38,11 +38,15 @@ function showApproval(title, plan) {
   for (const item of plan) {
     const row = document.createElement("div");
     const refused = item.status !== "planned" && item.status !== "done";
+    const routineRow = item.op === "routine" || item.op === "step";
     row.className = "plan-row" + (refused ? " refused" : "");
-    if (refused) {
+    if (refused || routineRow) {
+      // Routine rows are schedule/step descriptions, not before->after diffs.
       row.innerHTML = `<span class="op"></span><span class="note"></span>`;
       row.querySelector(".op").textContent = item.op;
-      row.querySelector(".note").textContent = `${item.src} — ${item.status}`;
+      row.querySelector(".note").textContent = refused
+        ? `${item.src} — ${item.status}`
+        : item.src + (item.dst ? ` — ${item.dst}` : "");
     } else {
       row.innerHTML =
         `<span class="op"></span><span class="before"></span><span>&rarr;</span><span class="after"></span>`;
@@ -54,6 +58,46 @@ function showApproval(title, plan) {
   }
   approvalPanel.classList.remove("hidden");
 }
+
+/* ---- Routines panel: poll while anything is active, refresh on events ---- */
+const routinesBox = document.getElementById("routines");
+
+async function refreshRoutines() {
+  try {
+    const res = await fetch("/api/routines");
+    const data = await res.json();
+    routinesBox.innerHTML = "";
+    if (!data.routines.length) {
+      routinesBox.innerHTML = '<div class="routines-empty">No routines yet.</div>';
+      return;
+    }
+    for (const r of data.routines.slice().reverse()) {
+      const row = document.createElement("div");
+      row.className = "routine-row";
+      const desc = document.createElement("div");
+      desc.className = "desc";
+      desc.textContent = r.description;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.innerHTML = `<span class="state-${r.state}">${r.state}</span> · ${r.schedule} · ticks: ${r.ticks_done}` +
+        (r.errors ? ` · errors: ${r.errors}` : "");
+      row.append(desc, meta);
+      if (r.state === "running" || r.state === "pending") {
+        const stop = document.createElement("button");
+        stop.textContent = "Stop";
+        stop.onclick = async () => {
+          await fetch(`/api/routines/${r.routine_id}/stop`, { method: "POST" });
+          addLog("routine", `stop requested: ${r.description}`, "refused");
+          refreshRoutines();
+        };
+        row.appendChild(stop);
+      }
+      routinesBox.appendChild(row);
+    }
+  } catch (e) { /* server briefly unavailable; next poll catches up */ }
+}
+setInterval(refreshRoutines, 3000);
+refreshRoutines();
 
 async function decide(approve) {
   approvalPanel.classList.add("hidden");
@@ -108,6 +152,22 @@ function listen(runId) {
     const d = JSON.parse(e.data);
     addMsg(`Refused: ${d.reason}`, "refused");
     addLog("refused", d.reason, "refused");
+  });
+  source.addEventListener("routine_started", (e) => {
+    const d = JSON.parse(e.data);
+    addLog("routine", `started ${d.routine_id} (${d.schedule})`);
+    refreshRoutines();
+  });
+  source.addEventListener("routine_tick", (e) => {
+    const d = JSON.parse(e.data);
+    addLog("routine", `${d.routine_id} ${d.detail}`, d.ok ? "" : "error");
+    refreshRoutines();
+  });
+  source.addEventListener("routine_end", (e) => {
+    const d = JSON.parse(e.data);
+    addLog("routine", `${d.routine_id} ${d.state} after ${d.ticks_done} ticks` +
+      (d.reason ? ` (${d.reason})` : ""), d.state === "finished" ? "done" : "refused");
+    refreshRoutines();
   });
   source.addEventListener("done", (e) => {
     const d = JSON.parse(e.data);

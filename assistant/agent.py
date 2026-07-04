@@ -20,6 +20,7 @@ from typing import Callable
 from . import config, safety
 from .journal import Journal
 from .llm import LLMReply, ToolCall
+from .routines import RoutineManager, RoutineSpec
 from .tools import files, shell
 
 EventCallback = Callable[[dict], None]
@@ -34,6 +35,7 @@ class Agent:
         on_event: EventCallback | None = None,
         gate: safety.ApprovalGate | None = None,
         answer_box: safety.AnswerBox | None = None,
+        routines: RoutineManager | None = None,
     ) -> None:
         self.llm = llm
         self.run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -41,6 +43,7 @@ class Agent:
         self.on_event = on_event or (lambda e: None)
         self.gate = gate or safety.ApprovalGate()
         self.answer_box = answer_box or safety.AnswerBox()
+        self.routines = routines or RoutineManager()
         self.journal = Journal(self.run_id, logs_dir=self.logs_dir)
         self._browser = None
         self._log_file = self.journal.run_dir / "actions.log"
@@ -134,6 +137,19 @@ class Agent:
             answer = self.answer_box.ask(question)
             self._emit("answer", answer=answer)
             return {"answer": answer}
+        if name == "delay":
+            seconds = min(float(args["seconds"]), 300.0)
+            time.sleep(seconds)
+            return {"slept": seconds}
+
+        if name == "start_routine":
+            return self._start_routine(dict(args))
+        if name == "wait_routine":
+            return self.routines.wait(str(args["routine_id"]))
+        if name == "stop_routine":
+            return self.routines.stop(str(args["routine_id"]))
+        if name == "list_routines":
+            return {"routines": self.routines.snapshot_all()}
 
         if name == "screenshot":
             from .tools import screen
@@ -243,3 +259,42 @@ class Agent:
                 entry["status"] = f"failed: {e}"
                 errors.append(str(e))
         return {"executed": executed, "errors": errors, "plan": plan}
+
+    # --- routines: scheduled tool loops, approval-gated, LLM-free ticks ------------
+    def _start_routine(self, args: dict) -> dict:
+        """Validate -> show the schedule+steps plan -> block on approval -> launch.
+
+        Ticks then run in a RoutineManager thread using the agent's own tool
+        dispatch (restricted to ALLOWED_ROUTINE_TOOLS) — no LLM calls per tick.
+        """
+        spec = RoutineSpec.from_args(args)  # raises ValueError -> error result to LLM
+
+        plan = [
+            {"op": "routine", "src": spec.description, "dst": spec.schedule_human(),
+             "status": "planned"},
+        ]
+        for step in spec.steps:
+            plan.append(
+                {"op": "step", "src": f"{step.get('tool')} {json.dumps(step.get('args') or {}, default=str)}",
+                 "dst": "", "status": "planned"}
+            )
+        title = f"Take over keyboard/mouse: {spec.description} ({spec.schedule_human()})"
+        self._emit("approval_required", title=title, plan=plan, kind="routine")
+        approved = self.gate.request(title, plan)
+        self._emit("approval_decision", approved=approved, title=title)
+        if not approved:
+            return {"cancelled": True, "note": "User cancelled the routine."}
+
+        routine = self.routines.start(spec, self._routine_executor, self._emit)
+        self._emit("routine_started", routine_id=routine.id, schedule=spec.schedule_human())
+        return {
+            "routine_id": routine.id,
+            "schedule": spec.schedule_human(),
+            "note": "Routine running in the background. Use wait_routine for bounded "
+            "routines; until_stopped routines are stopped by the user (or stop_routine).",
+        }
+
+    def _routine_executor(self, tool: str, args: dict) -> dict:
+        """Execute one routine step through the normal dispatch (scope checks and
+        credential guards included). Screenshots land in the run dir as usual."""
+        return self._dispatch(ToolCall(name=tool, args=args), images=[])

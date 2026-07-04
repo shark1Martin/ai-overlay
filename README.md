@@ -98,6 +98,29 @@ Python via `run_shell` or the file tools) → **drive the browser** (Playwright,
 never blind clicks) → **GUI automation** (UI Automation by control name/role;
 raw coordinates only as a last resort).
 
+## Recurring routines (scheduled keyboard/mouse takeover)
+
+Ask for anything repeated — *"click the OK button in the Backup window every 30
+seconds for 5 minutes"*, *"press F15 every 2 minutes until I say stop"*, *"take
+a screenshot every hour, 8 times"*. Instead of looping (and burning API quota
+per click), the agent composes a **routine**: a schedule (`every_seconds` + a
+bound: `count`, `duration_seconds`, or `until_stopped`) over steps drawn from
+its normal tool vocabulary — so anything it can do once, it can do on a
+schedule. The plan is shown for approval like any mutation; ticks then run
+locally in a background thread with **zero LLM calls**, deadline-anchored so
+step latency doesn't drift the schedule.
+
+Control and containment:
+- routines appear in the UI's **Routines panel** with live tick counts and a
+  **Stop** button (`POST /api/routines/{id}/stop` works too);
+- **panic switch**: slam the mouse into the top-left screen corner —
+  pyautogui's failsafe trips and the routine aborts;
+- steps are whitelisted to interaction/read tools — file mutations stay behind
+  their own per-batch approval gate and cannot ride inside a routine;
+- one active routine at a time (the keyboard/mouse is exclusive), a minimum
+  tick interval (`ROUTINE_MIN_INTERVAL`), and auto-abort after 3 consecutive
+  failing ticks.
+
 ## Safety model
 
 The rails live in the agent and tool wrappers — the web UI only *surfaces*

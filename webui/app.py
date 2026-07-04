@@ -25,6 +25,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from assistant import config, journal, safety
 from assistant.agent import Agent
+from assistant.routines import RoutineManager
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -44,7 +45,9 @@ class ApproveRequest(BaseModel):
 class Run:
     """One agent run: the thread, its gate/answer box, and its event history."""
 
-    def __init__(self, task: str, llm_factory, logs_dir: Path | None) -> None:
+    def __init__(
+        self, task: str, llm_factory, logs_dir: Path | None, routines: RoutineManager
+    ) -> None:
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.task = task
         self.status = "running"
@@ -59,6 +62,7 @@ class Run:
             on_event=self._on_event,
             gate=self.gate,
             answer_box=self.answer_box,
+            routines=routines,
         )
         self.thread = threading.Thread(target=self._work, daemon=True)
         self.thread.start()
@@ -107,6 +111,9 @@ def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
     runs: dict[str, Run] = {}
     app.state.runs = runs
     app.state.logs_dir = logs_dir or config.LOGS_DIR
+    # App-level: routines outlive the run that started them, so the UI can
+    # always list and stop them.
+    app.state.routines = RoutineManager()
 
     if llm_factory is None:
 
@@ -131,7 +138,7 @@ def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
     async def start_task(req: TaskRequest):
         if not req.text.strip():
             raise HTTPException(400, "Task text is empty")
-        run = Run(req.text.strip(), app.state.llm_factory, app.state.logs_dir)
+        run = Run(req.text.strip(), app.state.llm_factory, app.state.logs_dir, app.state.routines)
         runs[run.id] = run
         return {"run_id": run.id}
 
@@ -176,6 +183,17 @@ def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
     async def undo():
         run_id, results = journal.undo_last_run(app.state.logs_dir)
         return {"run_id": run_id, "results": results}
+
+    @app.get("/api/routines")
+    async def list_routines():
+        return {"routines": app.state.routines.snapshot_all()}
+
+    @app.post("/api/routines/{routine_id}/stop")
+    async def stop_routine(routine_id: str):
+        result = app.state.routines.stop(routine_id)
+        if result.get("error"):
+            raise HTTPException(404, result["error"])
+        return result
 
     @app.get("/api/runs")
     async def list_runs():

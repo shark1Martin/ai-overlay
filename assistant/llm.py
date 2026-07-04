@@ -101,6 +101,15 @@ Rules, in priority order:
    mismatch.
 6. When the task is complete and verified, call done with a concise summary of
    what changed.
+7. For anything repeated or scheduled ("every N seconds", "for M minutes",
+   "N times", "until I say stop"), do NOT loop tool calls yourself — call
+   start_routine ONCE with the steps and schedule. It shows the user the plan
+   for approval, then ticks locally without you in the loop. Prefer
+   gui_click_control steps (re-locates the control by name every tick) over
+   fixed gui_click_at coordinates. For bounded routines call wait_routine,
+   verify the outcome, then done. For until_stopped routines finish with done
+   and tell the user they can stop it from the Routines panel (or abort any
+   takeover by slamming the mouse into the top-left screen corner).
 
 You may only operate inside the user's profile and data drives; system paths
 are refused by the tools themselves.
@@ -252,6 +261,64 @@ TOOL_DECLARATIONS = [
             "properties": {"selector": {"type": "string"}, "value": {"type": "string"}},
             "required": ["selector", "value"],
         },
+    },
+    {
+        "name": "delay",
+        "description": "Sleep for up to 300 seconds (e.g. wait for a UI to settle).",
+        "parameters": {
+            "type": "object",
+            "properties": {"seconds": {"type": "number"}},
+            "required": ["seconds"],
+        },
+    },
+    {
+        "name": "start_routine",
+        "description": "Run a repeated/scheduled sequence of steps locally (autoclicker, keep-alive keypress, periodic screenshot or check). The user sees the schedule+steps and must approve; ticks then run WITHOUT you in the loop. Each step is one allowed tool call: gui_click_control, gui_click_at, gui_type_text, gui_press_keys, focus_window, list_windows, screenshot, run_shell, list_dir, read_file, delay. Provide every_seconds plus EXACTLY ONE bound: count, duration_seconds, or until_stopped=true.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "description": {"type": "string", "description": "One line, e.g. 'click OK in Backup window'"},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {"type": "string"},
+                            "args": {"type": "object", "description": "Arguments for that tool"},
+                        },
+                        "required": ["tool"],
+                    },
+                },
+                "every_seconds": {"type": "number", "description": "Interval between tick starts"},
+                "count": {"type": "integer", "description": "Total number of ticks"},
+                "duration_seconds": {"type": "number", "description": "Run ticks until this much time has passed"},
+                "until_stopped": {"type": "boolean", "description": "Run until the user stops it"},
+            },
+            "required": ["description", "steps", "every_seconds"],
+        },
+    },
+    {
+        "name": "wait_routine",
+        "description": "Block until a bounded routine finishes; returns its final stats. Not valid for until_stopped routines.",
+        "parameters": {
+            "type": "object",
+            "properties": {"routine_id": {"type": "string"}},
+            "required": ["routine_id"],
+        },
+    },
+    {
+        "name": "stop_routine",
+        "description": "Stop a running routine now.",
+        "parameters": {
+            "type": "object",
+            "properties": {"routine_id": {"type": "string"}},
+            "required": ["routine_id"],
+        },
+    },
+    {
+        "name": "list_routines",
+        "description": "List all routines with state and tick counts.",
+        "parameters": {"type": "object", "properties": {}},
     },
     {
         "name": "ask_user",

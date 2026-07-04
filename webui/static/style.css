@@ -93,8 +93,9 @@ main {
 .plan-row .op { color: var(--accent); text-transform: uppercase; font-weight: 600; }
 .plan-row .before { color: var(--bad); text-decoration: line-through; }
 .plan-row .after { color: var(--ok); }
+.plan-row .note { grid-column: 2 / 5; }
 .plan-row.refused { opacity: 0.6; }
-.plan-row.refused .note { grid-column: 2 / 5; color: var(--bad); }
+.plan-row.refused .note { color: var(--bad); }
 
 .approval-buttons { margin-top: 12px; display: flex; gap: 10px; }
 .approval-buttons button {
@@ -138,6 +139,31 @@ aside {
   overflow: hidden;
 }
 aside h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); }
+
+#routines { max-height: 30%; overflow-y: auto; margin-bottom: 14px; }
+.routines-empty { color: var(--muted); font-size: 12px; }
+.routine-row {
+  background: var(--panel-2);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.routine-row .desc { color: var(--text); font-weight: 600; }
+.routine-row .meta { color: var(--muted); margin-top: 2px; }
+.routine-row .state-running { color: var(--warn); }
+.routine-row .state-finished { color: var(--ok); }
+.routine-row .state-stopped, .routine-row .state-failed { color: var(--bad); }
+.routine-row button {
+  margin-top: 6px;
+  background: var(--bad);
+  border: none;
+  color: #fff;
+  padding: 4px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
 
 #log {
   flex: 1;

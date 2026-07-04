@@ -105,6 +105,14 @@ NO_PROGRESS_LIMIT: int = 3
 # Seconds a single shell command may run.
 SHELL_TIMEOUT: int = 60
 
+# --- Routines (scheduled keyboard/mouse/tool loops) ----------------------------
+# Anti-spam floor for tick intervals; raise/lower deliberately if needed.
+ROUTINE_MIN_INTERVAL: float = float(os.environ.get("ASSISTANT_ROUTINE_MIN_INTERVAL", "0.1"))
+# The keyboard/mouse is exclusive hardware — one takeover at a time.
+ROUTINE_MAX_CONCURRENT: int = 1
+# A routine that keeps failing aborts instead of flailing forever.
+ROUTINE_MAX_CONSECUTIVE_ERRORS: int = 3
+
 # --- Paths -------------------------------------------------------------------
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOGS_DIR = REPO_ROOT / "logs"
