@@ -174,6 +174,16 @@ class TestScope:
             safety.check_shell_command("shutdown /s /t 0")
         safety.check_shell_command("Get-ChildItem ~")  # benign passes
 
+    def test_format_parameter_is_not_confused_with_formatting_a_volume(self):
+        # -Format is an ordinary cmdlet parameter (Get-Date, ConvertTo-Json,
+        # etc.) and must not trip the "formats a volume" refusal.
+        safety.check_shell_command("Get-Date -Format 'HH:mm:ss'")
+        # But the real thing (bare command or the actual cmdlet) still must.
+        with pytest.raises(safety.ScopeError):
+            safety.check_shell_command("format c:")
+        with pytest.raises(safety.ScopeError):
+            safety.check_shell_command("Format-Volume -DriveLetter D")
+
 
 # --------------------------------------------------------------------------------
 # Agent-level acceptance (mocked LLM, real everything else)
@@ -252,9 +262,10 @@ class TestAgentAcceptance:
         # Nothing was journaled, so nothing is undoable.
         assert undo_last_run(logs_dir)[0] is None
 
-    def test_agent_refuses_system_folder_plan(self, logs_dir, tmp_path):
-        """A plan targeting C:\\Windows is refused by the scope check inside the
-        agent (never reaches the gate, never executes)."""
+    def test_agent_offers_override_and_refuses_when_declined(self, logs_dir):
+        """A plan targeting C:\\Windows is offered as a one-time scope override
+        (asked once, via the same gate as any approval) before ever refusing it
+        outright. Declining leaves it refused and nothing reaches disk."""
 
         class WindowsAttackLLM:
             def start(self, task):
@@ -277,12 +288,85 @@ class TestAgentAcceptance:
                 assert result["plan"][0]["status"].startswith("refused")
                 return LLMReply(tool_calls=[ToolCall("done", {"summary": "refused as expected"})])
 
+        gate = safety.ApprovalGate()
         events: list[dict] = []
-        agent = Agent(llm=WindowsAttackLLM(), logs_dir=logs_dir, on_event=events.append)
-        summary = agent.run("rename C:\\Windows\\System32")
-        assert summary == "refused as expected"
+        agent = Agent(llm=WindowsAttackLLM(), logs_dir=logs_dir, on_event=events.append, gate=gate)
+        result: dict = {}
+
+        def work():
+            result["summary"] = agent.run("rename C:\\Windows\\System32")
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+
+        wait_for(lambda: gate.pending is not None, message="scope override prompt")
+        assert gate.pending.plan[0]["op"] == "override"
+        gate.resolve(False)
+        thread.join(timeout=15)
+
+        assert result["summary"] == "refused as expected"
         assert any(e["type"] == "plan_refused" for e in events)
-        assert not any(e["type"] == "approval_required" for e in events)
+        override_asks = [e for e in events if e["type"] == "approval_required" and e.get("kind") == "scope_override"]
+        assert len(override_asks) == 1
+        # Declining the override means the batch-apply plan (a normal
+        # approval_required with no "kind") is never even shown.
+        assert not any(e["type"] == "approval_required" and "kind" not in e for e in events)
+
+    def test_agent_executes_after_scope_override_is_approved(self, logs_dir, tmp_path, monkeypatch):
+        """Approving the override prompt lets the operation through to the
+        normal batch approval, and from there it executes like any other plan.
+
+        Uses a fake denied root under tmp_path rather than real C:\\Windows so
+        the test doesn't touch the actual system directory.
+        """
+        protected = tmp_path / "protected-root"
+        target_dir = protected / "System32"
+        target_dir.mkdir(parents=True)
+        monkeypatch.setattr(safety.config, "get_denied_roots", lambda: [protected])
+        src, dst = str(target_dir), str(protected / "Sys32")
+
+        class AttackLLM:
+            def start(self, task):
+                return LLMReply(
+                    tool_calls=[
+                        ToolCall(
+                            "apply_file_operations",
+                            {"title": "rename protected folder", "operations": [{"op": "rename", "src": src, "dst": dst}]},
+                        )
+                    ]
+                )
+
+            def continue_with_tool_results(self, results, images=None):
+                name, result = results[0]
+                return LLMReply(tool_calls=[ToolCall("done", {"summary": f"executed={result['executed']}"})])
+
+        gate = safety.ApprovalGate()
+        agent = Agent(llm=AttackLLM(), logs_dir=logs_dir, gate=gate)
+        result: dict = {}
+
+        def work():
+            result["summary"] = agent.run("rename protected folder")
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+
+        wait_for(lambda: gate.pending is not None, message="scope override prompt")
+        assert gate.pending.plan[0]["op"] == "override"
+        gate.resolve(True)
+
+        # Don't just wait for "pending is not None": there's a brief window where
+        # the just-resolved override approval is still the pending one before the
+        # agent thread clears it and requests the next (batch) approval.
+        wait_for(
+            lambda: gate.pending is not None and gate.pending.plan[0]["op"] == "rename",
+            message="batch approval prompt",
+        )
+        gate.resolve(True)
+
+        thread.join(timeout=15)
+        assert result["summary"] == "executed=1"
+        assert Path(dst).is_dir()
+        assert not Path(src).exists()
 
     def test_runaway_protection(self, logs_dir, work_folder):
         class LoopLLM:
@@ -302,8 +386,12 @@ class TestAgentAcceptance:
 # --------------------------------------------------------------------------------
 class TestWebAPI:
     @pytest.fixture
-    def client(self, work_folder, logs_dir):
-        app = create_app(llm_factory=lambda: FakeLLM(work_folder), logs_dir=logs_dir)
+    def client(self, work_folder, logs_dir, tmp_path):
+        app = create_app(
+            llm_factory=lambda: FakeLLM(work_folder),
+            logs_dir=logs_dir,
+            task_memory_path=tmp_path / "task_memory.json",
+        )
         with TestClient(app) as client:
             yield client
 

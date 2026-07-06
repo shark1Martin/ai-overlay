@@ -44,6 +44,9 @@ ALLOWED_ROUTINE_TOOLS = frozenset(
         "run_shell",
         "list_dir",
         "read_file",
+        "find_files",
+        "media_control",
+        "now_playing",
         "delay",
     }
 )

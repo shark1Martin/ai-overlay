@@ -7,8 +7,10 @@ tool wrapper calls into this module before touching the filesystem.
 
 from __future__ import annotations
 
+import contextvars
 import re
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,6 +23,31 @@ class ScopeError(PermissionError):
 
 class HardStop(Exception):
     """Raised when an action requires explicit human confirmation and none was given."""
+
+
+# --- Scope override ------------------------------------------------------------
+# Scope refusals are not the final word: the agent asks the user (via the
+# ApprovalGate, same as a file-mutation plan) before actually refusing, and
+# retries the same call with this flag set if they approve. It is a
+# contextvar rather than a parameter so every check in the call graph (the
+# free-form shell screen, every path check inside tools/files.py) honors one
+# approval without threading a flag through each function signature.
+_bypass = contextvars.ContextVar("scope_bypass", default=False)
+
+
+@contextmanager
+def scope_override():
+    """Temporarily bypass path/shell scope checks on this thread.
+
+    Only enter this after the user has explicitly approved an out-of-scope
+    action (see Agent._ask_scope_override) — it is what turns that approval
+    into an actual bypass for the retried call.
+    """
+    token = _bypass.set(True)
+    try:
+        yield
+    finally:
+        _bypass.reset(token)
 
 
 # --- Path scope ---------------------------------------------------------------
@@ -39,6 +66,9 @@ def check_path_allowed(path: str | Path) -> Path:
     C:\\Windows is still refused). Returns the resolved path on success.
     """
     resolved = Path(path).expanduser().resolve()
+
+    if _bypass.get():
+        return resolved
 
     for denied in config.get_denied_roots():
         if _is_under(resolved, denied.resolve()):
@@ -65,7 +95,10 @@ _DENIED_COMMAND_PATTERNS: list[tuple[str, str]] = [
     (r"(?i)[a-z]:\\windows\b", "references the Windows system directory"),
     (r"(?i)[a-z]:\\program files", "references Program Files"),
     (r"(?i)[a-z]:\\programdata", "references ProgramData"),
-    (r"(?i)\bformat(-volume)?\b", "formats a volume"),
+    # Negative lookbehind excludes "-Format" as a cmdlet PARAMETER (e.g.
+    # Get-Date -Format 'HH:mm:ss') while still catching the bare command
+    # ("format c:") and the actual disk-wipe cmdlet ("Format-Volume").
+    (r"(?i)(?<!-)\bformat(-volume)?\b", "formats a volume"),
     (r"(?i)\breg(\.exe)?\s+(add|delete)\b", "edits the registry"),
     (r"(?i)\bbcdedit\b", "edits boot configuration"),
     (r"(?i)\bnet\s+user\b", "changes user accounts"),
@@ -77,6 +110,8 @@ _DENIED_COMMAND_PATTERNS: list[tuple[str, str]] = [
 
 def check_shell_command(command: str) -> None:
     """Refuse shell commands that touch protected areas. Raises ScopeError."""
+    if _bypass.get():
+        return
     for pattern, why in _DENIED_COMMAND_PATTERNS:
         if re.search(pattern, command):
             raise ScopeError(f"Refused shell command: it {why}. Command: {command!r}")

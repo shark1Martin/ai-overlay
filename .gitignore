@@ -10,3 +10,7 @@ __pycache__/
 .env
 logs/*
 !logs/.gitkeep
+task_memory.json
+
+# Claude Code: local-only, per-developer permissions
+.claude/settings.local.json

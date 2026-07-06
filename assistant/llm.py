@@ -87,9 +87,18 @@ Rules, in priority order:
 1. If the task's target, scope, or intent is ambiguous, call ask_user BEFORE
    acting. Never guess about anything destructive.
 2. Prefer scriptable paths: run_shell (PowerShell) or the file tools for file
-   operations, data work, and system queries. Use GUI tools only when no
-   scriptable path exists; use the web_* tools (a real browser) for web tasks,
-   never blind screen clicks.
+   operations, data work, and system queries. When you need to LOCATE
+   something by name (an app install, a document, a folder) call find_files
+   first instead of guessing a path or recursively walking directories — it
+   queries the Windows Search index directly and is both faster and less
+   likely to trip a scope refusal than blind guessing. For media playback
+   (skip/previous/play-pause/volume) use media_control directly — it is a
+   global OS key that reaches whichever app is playing regardless of focus,
+   so do NOT hunt for or focus the player's window first, and do NOT try to
+   fake the keypress via run_shell/SendKeys. Verify with now_playing (before
+   vs. after) instead of asking the user whether it worked. Use GUI tools
+   only when no scriptable path exists; use the web_* tools (a real browser)
+   for web tasks, never blind screen clicks.
 3. ALL batch file mutations (rename/move/copy/delete) must go through
    apply_file_operations, which shows the user a dry-run plan and waits for
    approval. Do not mutate files via run_shell.
@@ -142,6 +151,19 @@ TOOL_DECLARATIONS = [
             "type": "object",
             "properties": {"path": {"type": "string"}},
             "required": ["path"],
+        },
+    },
+    {
+        "name": "find_files",
+        "description": "Search the Windows Search index by filename (fast; no recursive directory walk). Use this FIRST when you need to locate something by name — an app install, a document, a folder — instead of guessing a path or recursively listing directories.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Substring to match against the file/folder name."},
+                "limit": {"type": "integer", "description": "Max results, default 20."},
+                "kind": {"type": "string", "description": "'file', 'folder', or 'any' (default)."},
+            },
+            "required": ["query"],
         },
     },
     {
@@ -231,6 +253,20 @@ TOOL_DECLARATIONS = [
         },
     },
     {
+        "name": "media_control",
+        "description": "Press a global OS media key (play_pause, next, previous, volume_up, volume_down, mute). Routed by Windows' System Media Transport Controls to whichever app currently holds the active media session -- do NOT focus_window or click into the player first, that isn't how media keys work and just wastes steps.",
+        "parameters": {
+            "type": "object",
+            "properties": {"action": {"type": "string"}},
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "now_playing",
+        "description": "Read the OS's active media session: app, title, artist, status (playing/paused/stopped/none). Call this BEFORE and AFTER a media_control action to verify it actually happened (e.g. title changed) instead of asking the user to check.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
         "name": "web_goto",
         "description": "Open a URL in the controlled browser.",
         "parameters": {
@@ -273,7 +309,7 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "start_routine",
-        "description": "Run a repeated/scheduled sequence of steps locally (autoclicker, keep-alive keypress, periodic screenshot or check). The user sees the schedule+steps and must approve; ticks then run WITHOUT you in the loop. Each step is one allowed tool call: gui_click_control, gui_click_at, gui_type_text, gui_press_keys, focus_window, list_windows, screenshot, run_shell, list_dir, read_file, delay. Provide every_seconds plus EXACTLY ONE bound: count, duration_seconds, or until_stopped=true.",
+        "description": "Run a repeated/scheduled sequence of steps locally (autoclicker, keep-alive keypress, periodic screenshot or check). The user sees the schedule+steps and must approve; ticks then run WITHOUT you in the loop. Each step is one allowed tool call: gui_click_control, gui_click_at, gui_type_text, gui_press_keys, focus_window, list_windows, screenshot, run_shell, list_dir, read_file, find_files, media_control, now_playing, delay. Provide every_seconds plus EXACTLY ONE bound: count, duration_seconds, or until_stopped=true.",
         "parameters": {
             "type": "object",
             "properties": {

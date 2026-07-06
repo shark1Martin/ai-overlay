@@ -26,6 +26,7 @@ from sse_starlette.sse import EventSourceResponse
 from assistant import config, journal, safety
 from assistant.agent import Agent
 from assistant.routines import RoutineManager
+from assistant.task_memory import TaskMemory
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -46,7 +47,12 @@ class Run:
     """One agent run: the thread, its gate/answer box, and its event history."""
 
     def __init__(
-        self, task: str, llm_factory, logs_dir: Path | None, routines: RoutineManager
+        self,
+        task: str,
+        llm_factory,
+        logs_dir: Path | None,
+        routines: RoutineManager,
+        task_memory: TaskMemory,
     ) -> None:
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.task = task
@@ -63,6 +69,7 @@ class Run:
             gate=self.gate,
             answer_box=self.answer_box,
             routines=routines,
+            task_memory=task_memory,
         )
         self.thread = threading.Thread(target=self._work, daemon=True)
         self.thread.start()
@@ -106,7 +113,9 @@ class Run:
         }
 
 
-def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
+def create_app(
+    llm_factory=None, logs_dir: Path | None = None, task_memory_path: Path | None = None
+) -> FastAPI:
     app = FastAPI(title="Desktop Assistant")
     runs: dict[str, Run] = {}
     app.state.runs = runs
@@ -114,6 +123,11 @@ def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
     # App-level: routines outlive the run that started them, so the UI can
     # always list and stop them.
     app.state.routines = RoutineManager()
+    # App-level too: playbooks persist across runs (and process restarts, via
+    # config.TASK_MEMORY_PATH) rather than being scoped to one run.
+    app.state.task_memory = TaskMemory(
+        task_memory_path if task_memory_path is not None else config.TASK_MEMORY_PATH
+    )
 
     if llm_factory is None:
 
@@ -138,7 +152,13 @@ def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
     async def start_task(req: TaskRequest):
         if not req.text.strip():
             raise HTTPException(400, "Task text is empty")
-        run = Run(req.text.strip(), app.state.llm_factory, app.state.logs_dir, app.state.routines)
+        run = Run(
+            req.text.strip(),
+            app.state.llm_factory,
+            app.state.logs_dir,
+            app.state.routines,
+            app.state.task_memory,
+        )
         runs[run.id] = run
         return {"run_id": run.id}
 
@@ -194,6 +214,14 @@ def create_app(llm_factory=None, logs_dir: Path | None = None) -> FastAPI:
         if result.get("error"):
             raise HTTPException(404, result["error"])
         return result
+
+    @app.get("/api/memory")
+    async def list_memory():
+        return {"playbooks": app.state.task_memory.snapshot()}
+
+    @app.post("/api/memory/clear")
+    async def clear_memory():
+        return {"removed": app.state.task_memory.clear()}
 
     @app.get("/api/runs")
     async def list_runs():

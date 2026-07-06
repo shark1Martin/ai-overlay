@@ -1,8 +1,10 @@
 google-genai>=1.20
 pyautogui>=0.9.54
 pywinauto>=0.6.8
+pywin32>=306
 pygetwindow>=0.0.9
 mss>=9.0
+winsdk>=1.0.0b10
 playwright>=1.45
 fastapi>=0.111
 uvicorn[standard]>=0.30

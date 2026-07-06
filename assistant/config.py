@@ -121,3 +121,6 @@ ROUTINE_MAX_CONSECUTIVE_ERRORS: int = 3
 # --- Paths -------------------------------------------------------------------
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOGS_DIR = REPO_ROOT / "logs"
+# Learned playbooks (see assistant/task_memory.py): persists across runs and
+# process restarts, shared by the whole web app.
+TASK_MEMORY_PATH = REPO_ROOT / "task_memory.json"

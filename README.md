@@ -52,10 +52,14 @@ clear message if the key is missing.
 ```
 
 Open the URL, type a task into the chat box, and watch the agent's steps stream
-live in the right-hand log. When the agent needs input it asks inline; when it
-wants to mutate files it shows a before→after plan with **Approve / Cancel**
-buttons and blocks until you decide. The **Undo last run** button rolls back
-everything the most recent run changed.
+live in the right-hand log. A status pill next to the title tells you what's
+happening at a glance: **Thinking...** (pulsing blue, with a live "running
+X..." bubble in the chat) while it's actively working, **Waiting for your
+answer/approval** (pulsing amber) when it's blocked on you, and **Done**
+(green) or **Error** (red) once the run ends. When the agent needs input it
+asks inline; when it wants to mutate files it shows a before→after plan with
+**Approve / Cancel** buttons and blocks until you decide. The **Undo last
+run** button rolls back everything the most recent run changed.
 
 ## Tests
 
@@ -76,9 +80,12 @@ assistant/
   llm.py        Gemini client (vision + function calling) behind a mockable interface
   safety.py     scope checks, shell screening, blocking ApprovalGate / AnswerBox
   journal.py    per-run undo journal (JSONL) + undo_last_run()
+  task_memory.py  learned playbooks: cache + replay a clean run's tool-call sequence
   tools/
     shell.py    run_shell via PowerShell (primary path for anything scriptable)
     files.py    journaled list/read/rename/move/copy/soft-delete
+    search.py   filename lookup via the Windows Search index (no custom index to maintain)
+    media.py    OS media keys (play/pause/skip/volume) + now-playing lookup
     screen.py   mss screenshots (vision input)
     gui.py      pywinauto/UI Automation first, pyautogui fallback (controls OTHER apps)
     windows.py  window list/focus/resize
@@ -97,6 +104,44 @@ Per step it picks the most reliable path, in order: **script it** (PowerShell/
 Python via `run_shell` or the file tools) → **drive the browser** (Playwright,
 never blind clicks) → **GUI automation** (UI Automation by control name/role;
 raw coordinates only as a last resort).
+
+When it needs to *locate* something by name rather than act on a known path,
+it calls `find_files` first — a query against the Windows Search index (the
+same one File Explorer's search box uses) instead of guessing paths or
+recursively walking directories. There's no separate index for the app to
+build or keep in sync; it's only ever as stale as what Windows itself has
+already indexed.
+
+For media playback (skip/previous/play-pause/volume), it calls `media_control`
+directly instead of finding and focusing a player window: media keys are
+handled by Windows' System Media Transport Controls (SMTC), which routes them
+to whichever app currently holds the active media session regardless of
+focus. `now_playing` reads that same session (app/title/artist/status) so the
+agent verifies the actual title changed instead of asking you to check.
+
+## Learned playbooks (faster on repeat)
+
+When a run finishes cleanly — reaches `done` with no error, refusal, or
+cancelled plan anywhere along the way — the agent saves the exact tool-call
+sequence that got it there, keyed on the task text. A close-enough repeat of
+that request (matched by word overlap, e.g. "skip the song" against "Can you
+skip the current song on Spotify?") replays the saved steps directly,
+**skipping the LLM planning turns entirely** — the earlier example above went
+from a multi-second, multi-turn plan to a ~130ms replay. Matching is
+deliberately literal (no embeddings, no network calls): it catches
+paraphrases and shortenings of the same request but not synonyms or a big
+reword, and a miss just falls back to normal planning, same as before this
+existed.
+
+This does not weaken any safety rail: a replayed mutation still dry-runs,
+still shows you the plan, and still blocks on Approve/Cancel exactly like a
+freshly planned one. If anything in the replay doesn't go cleanly (the world
+changed since it was recorded), it abandons the replay and re-plans through
+the LLM instead of pushing a stale plan through.
+
+Playbooks persist in `task_memory.json` at the repo root across runs and
+process restarts. `GET /api/memory` lists what's cached; `POST
+/api/memory/clear` wipes it.
 
 ## Recurring routines (scheduled keyboard/mouse takeover)
 
@@ -128,9 +173,13 @@ them. Bypassing the UI cannot bypass the gates.
 
 - **Scope.** Operations are allowed inside the current user's profile (computed
   at runtime) and non-system data drives. `C:\Windows`, `C:\Program Files`,
-  `C:\Program Files (x86)`, and `C:\ProgramData` are hard-refused, including
-  paths that merely *resolve* there. Free-form shell commands are screened for
-  system paths, registry edits, shutdowns, formats, etc.
+  `C:\Program Files (x86)`, and `C:\ProgramData` are refused by default,
+  including paths that merely *resolve* there, as are free-form shell commands
+  screened for system paths, registry edits, shutdowns, formats, etc. Refusal
+  isn't final, though: the agent asks you first — an "Allow this outside the
+  normal scope?" prompt through the same Approve/Cancel gate as file mutations
+  — and only proceeds if you say yes. Nothing out-of-scope ever happens
+  silently; you decide per action.
 - **Dry-run + approval gate.** Every batch mutation goes through
   `apply_file_operations`: the full before→after plan is validated, shown to
   you, and the agent **blocks** until you Approve or Cancel.

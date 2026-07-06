@@ -267,9 +267,13 @@ class TestAgentRoutine:
 # --- HTTP: routines list/stop endpoints ---------------------------------------------
 class TestRoutineAPI:
     @pytest.fixture
-    def client(self, logs_dir):  # noqa: F811
+    def client(self, logs_dir, tmp_path):  # noqa: F811
         spec = dict(BOUNDED_SPEC, count=None, until_stopped=True)
-        app = create_app(llm_factory=lambda: RoutineLLM(spec), logs_dir=logs_dir)
+        app = create_app(
+            llm_factory=lambda: RoutineLLM(spec),
+            logs_dir=logs_dir,
+            task_memory_path=tmp_path / "task_memory.json",
+        )
         with TestClient(app) as client:
             yield client
 
